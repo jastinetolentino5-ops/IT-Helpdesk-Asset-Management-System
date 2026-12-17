@@ -4,6 +4,7 @@ use App\Http\Controllers\Api\AssetController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\TicketController;
+use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
 // Public routes
@@ -16,8 +17,8 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::post('/logout', [AuthController::class, 'logout']);
 
     Route::get('/dashboard', [DashboardController::class, 'stats']);
-    Route::get('/users', [DashboardController::class, 'users']);
 
+    Route::apiResource('users', UserController::class)->except(['show']);
     Route::apiResource('assets', AssetController::class);
     Route::apiResource('tickets', TicketController::class);
     Route::post('/tickets/{ticket}/comments', [TicketController::class, 'addComment']);
