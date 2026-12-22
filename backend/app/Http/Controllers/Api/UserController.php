@@ -10,15 +10,24 @@ use Illuminate\Validation\Rule;
 
 class UserController extends Controller
 {
-    // GET /api/users?role=technician&search=alex
+    // GET /api/users?role=technician&search=alex&is_active=1
     public function index(Request $request): JsonResponse
     {
-        $query = User::select('id', 'name', 'email', 'role', 'department', 'created_at')
+        // Restrict full user directory to IT staff (admin & technician)
+        if (! in_array($request->user()->role, ['admin', 'technician'])) {
+            return response()->json(['message' => 'Forbidden.'], 403);
+        }
+
+        $query = User::select('id', 'name', 'email', 'role', 'department', 'is_active', 'phone', 'job_title', 'last_login_at', 'created_at')
             ->withCount(['assignedAssets', 'requestedTickets'])
             ->orderBy('name');
 
         if ($request->filled('role')) {
             $query->where('role', $request->string('role'));
+        }
+
+        if ($request->filled('is_active')) {
+            $query->where('is_active', filter_var($request->input('is_active'), FILTER_VALIDATE_BOOLEAN));
         }
 
         if ($request->filled('search')) {
@@ -48,6 +57,9 @@ class UserController extends Controller
             'password' => ['required', 'string', 'min:8'],
             'role' => ['required', Rule::in(['admin', 'technician', 'employee'])],
             'department' => ['nullable', 'string', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'job_title' => ['nullable', 'string', 'max:120'],
+            'is_active' => ['sometimes', 'boolean'],
         ]);
 
         $user = User::create($validated);
@@ -72,21 +84,30 @@ class UserController extends Controller
             'password' => ['nullable', 'string', 'min:8'],
             'role' => ['sometimes', 'required', Rule::in(['admin', 'technician', 'employee'])],
             'department' => ['nullable', 'string', 'max:255'],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'job_title' => ['nullable', 'string', 'max:120'],
+            'is_active' => ['sometimes', 'boolean'],
         ]);
 
-        // Prevent admin from accidentally demoting themselves
         if ($user->id === $request->user()->id && isset($validated['role']) && $validated['role'] !== 'admin') {
-            return response()->json([
-                'message' => 'You cannot remove your own admin role.',
-            ], 422);
+            return response()->json(['message' => 'You cannot remove your own admin role.'], 422);
         }
 
-        // Only update password if a new password was actually provided
+        if ($user->id === $request->user()->id && isset($validated['is_active']) && ! $validated['is_active']) {
+            return response()->json(['message' => 'You cannot deactivate your own account.'], 422);
+        }
+
         if (empty($validated['password'])) {
             unset($validated['password']);
         }
 
         $user->update($validated);
+
+        // Immediately kick out any deactivated user by revoking their Sanctum tokens
+        if (! $user->is_active) {
+            $user->tokens()->delete();
+        }
+
         $user->loadCount(['assignedAssets', 'requestedTickets']);
 
         return response()->json([
@@ -95,24 +116,22 @@ class UserController extends Controller
         ]);
     }
 
-    // DELETE /api/users/{user} (Admin only)
+    // DELETE /api/users/{user} (Admin only — safe deactivation to preserve ticket history!)
     public function destroy(Request $request, User $user): JsonResponse
     {
         if ($request->user()->role !== 'admin') {
-            return response()->json(['message' => 'Forbidden. Only admins can delete users.'], 403);
+            return response()->json(['message' => 'Forbidden. Only admins can deactivate users.'], 403);
         }
 
-        // Prevent admin from deleting their own account
         if ($user->id === $request->user()->id) {
-            return response()->json([
-                'message' => 'You cannot delete your own account.',
-            ], 422);
+            return response()->json(['message' => 'You cannot deactivate your own account.'], 422);
         }
 
-        $user->delete();
+        $user->update(['is_active' => false]);
+        $user->tokens()->delete();
 
         return response()->json([
-            'message' => 'User deleted successfully.',
+            'message' => 'User deactivated successfully.',
         ]);
     }
 }

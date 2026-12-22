@@ -6,11 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Models\Ticket;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class TicketController extends Controller
 {
-    // GET /api/tickets?status=open&priority=high&search=wifi
+    private const ALLOWED_SORTS = ['ticket_number', 'title', 'category', 'priority', 'status', 'created_at', 'updated_at'];
+
+    // GET /api/tickets?status=open&priority=high&category=Hardware&search=wifi&sort_by=created_at&sort_dir=desc&per_page=15
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -19,9 +22,8 @@ class TicketController extends Controller
             'requester:id,name,email,department',
             'assignee:id,name,email',
             'asset:id,asset_tag,name,category',
-        ])->withCount('comments')->latest();
+        ])->withCount('comments');
 
-        // Employees can only see tickets they submitted themselves
         if ($user->role === 'employee') {
             $query->where('requester_id', $user->id);
         }
@@ -34,6 +36,14 @@ class TicketController extends Controller
             $query->where('priority', $request->string('priority'));
         }
 
+        if ($request->filled('category')) {
+            $query->where('category', $request->string('category'));
+        }
+
+        if ($request->filled('assigned_to') && $user->role !== 'employee') {
+            $query->where('assigned_to', $request->integer('assigned_to'));
+        }
+
         if ($request->filled('search')) {
             $search = $request->string('search');
             $query->where(function ($q) use ($search) {
@@ -43,8 +53,23 @@ class TicketController extends Controller
             });
         }
 
+        $sortBy = in_array($request->input('sort_by'), self::ALLOWED_SORTS, true)
+            ? $request->input('sort_by')
+            : 'created_at';
+        $sortDir = $request->input('sort_dir') === 'asc' ? 'asc' : 'desc';
+        $query->orderBy($sortBy, $sortDir);
+
+        $perPage = min(max((int) $request->input('per_page', 15), 1), 100);
+        $paginator = $query->paginate($perPage);
+
         return response()->json([
-            'data' => $query->get(),
+            'data' => $paginator->items(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
         ]);
     }
 
@@ -60,26 +85,28 @@ class TicketController extends Controller
             'assigned_to' => ['nullable', 'exists:users,id'],
         ]);
 
-        // Generate next ticket number like TKT-0004
-        $nextNumber = (Ticket::max('id') ?? 0) + 1;
-        $ticketNumber = sprintf('TKT-%04d', $nextNumber);
-
         // Only admin/technician can pre-assign a technician when creating
         $assignedTo = in_array($request->user()->role, ['admin', 'technician'])
             ? ($validated['assigned_to'] ?? null)
             : null;
 
-        $ticket = Ticket::create([
-            'ticket_number' => $ticketNumber,
-            'title' => $validated['title'],
-            'description' => $validated['description'],
-            'category' => $validated['category'] ?? 'Other',
-            'priority' => $validated['priority'] ?? 'medium',
-            'status' => 'open',
-            'requester_id' => $request->user()->id,
-            'assigned_to' => $assignedTo,
-            'asset_id' => $validated['asset_id'] ?? null,
-        ]);
+        // Transaction + lockForUpdate + withTrashed prevents duplicate ticket numbers!
+        $ticket = DB::transaction(function () use ($validated, $request, $assignedTo) {
+            $nextNumber = (Ticket::withTrashed()->lockForUpdate()->max('id') ?? 0) + 1;
+            $ticketNumber = sprintf('TKT-%04d', $nextNumber);
+
+            return Ticket::create([
+                'ticket_number' => $ticketNumber,
+                'title' => $validated['title'],
+                'description' => $validated['description'],
+                'category' => $validated['category'] ?? 'Other',
+                'priority' => $validated['priority'] ?? 'medium',
+                'status' => 'open',
+                'requester_id' => $request->user()->id,
+                'assigned_to' => $assignedTo,
+                'asset_id' => $validated['asset_id'] ?? null,
+            ]);
+        });
 
         $ticket->load([
             'requester:id,name,email,department',
@@ -98,7 +125,6 @@ class TicketController extends Controller
     {
         $user = $request->user();
 
-        // Block employees from peeking at other people's tickets
         if ($user->role === 'employee' && $ticket->requester_id !== $user->id) {
             return response()->json(['message' => 'Forbidden.'], 403);
         }
@@ -108,7 +134,6 @@ class TicketController extends Controller
             'assignee:id,name,email',
             'asset:id,asset_tag,name,category,status',
             'comments' => function ($query) use ($user) {
-                // Hide internal IT-only notes from regular employees
                 if ($user->role === 'employee') {
                     $query->where('is_internal', false);
                 }
@@ -140,7 +165,6 @@ class TicketController extends Controller
             'asset_id' => ['nullable', 'exists:assets,id'],
         ]);
 
-        // Automatically stamp resolved_at when marked as resolved
         if (isset($validated['status'])) {
             if ($validated['status'] === 'resolved' && ! $ticket->resolved_at) {
                 $validated['resolved_at'] = now();
@@ -162,7 +186,7 @@ class TicketController extends Controller
         ]);
     }
 
-    // DELETE /api/tickets/{ticket}
+    // DELETE /api/tickets/{ticket} (Soft delete!)
     public function destroy(Request $request, Ticket $ticket): JsonResponse
     {
         if ($request->user()->role !== 'admin') {
@@ -172,7 +196,7 @@ class TicketController extends Controller
         $ticket->delete();
 
         return response()->json([
-            'message' => 'Ticket deleted successfully.',
+            'message' => 'Ticket archived successfully.',
         ]);
     }
 
@@ -190,7 +214,6 @@ class TicketController extends Controller
             'is_internal' => ['sometimes', 'boolean'],
         ]);
 
-        // Only IT staff can mark a comment as internal
         $isInternal = in_array($user->role, ['admin', 'technician'])
             ? ($validated['is_internal'] ?? false)
             : false;

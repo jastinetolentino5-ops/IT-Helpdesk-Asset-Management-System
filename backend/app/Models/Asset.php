@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 #[Fillable([
     'asset_tag',
@@ -24,7 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 ])]
 class Asset extends Model
 {
-    use HasFactory;
+    use HasFactory, SoftDeletes;
 
     protected function casts(): array
     {
@@ -34,14 +35,13 @@ class Asset extends Model
         ];
     }
 
-    // An asset belongs to the user it is assigned to (optional)
     public function assignedUser(): BelongsTo
     {
         return $this->belongsTo(User::class, 'assigned_to');
     }
 
     public function tickets(): HasMany
-{
-    return $this->hasMany(Ticket::class, 'asset_id');
-}
+    {
+        return $this->hasMany(Ticket::class, 'asset_id');
+    }
 }

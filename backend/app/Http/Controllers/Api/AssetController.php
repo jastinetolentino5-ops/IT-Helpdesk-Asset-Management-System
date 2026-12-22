@@ -6,15 +6,17 @@ use App\Http\Controllers\Controller;
 use App\Models\Asset;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
 class AssetController extends Controller
 {
-    // GET /api/assets?search=dell&status=available
+    private const ALLOWED_SORTS = ['asset_tag', 'name', 'category', 'status', 'warranty_expiry', 'created_at'];
+
+    // GET /api/assets?search=dell&status=available&sort_by=created_at&sort_dir=desc&per_page=15
     public function index(Request $request): JsonResponse
     {
-        $query = Asset::with('assignedUser:id,name,email,department')
-            ->latest();
+        $query = Asset::with('assignedUser:id,name,email,department');
 
         if ($request->filled('status')) {
             $query->where('status', $request->string('status'));
@@ -35,8 +37,29 @@ class AssetController extends Controller
             });
         }
 
+        // Safe allowlisted sorting (prevents SQL injection!)
+        $sortBy = in_array($request->input('sort_by'), self::ALLOWED_SORTS, true)
+            ? $request->input('sort_by')
+            : 'created_at';
+        $sortDir = $request->input('sort_dir') === 'asc' ? 'asc' : 'desc';
+        $query->orderBy($sortBy, $sortDir);
+
+        // Support optional ?all=1 for dropdowns, otherwise paginate cleanly
+        if ($request->boolean('all')) {
+            return response()->json(['data' => $query->get()]);
+        }
+
+        $perPage = min(max((int) $request->input('per_page', 15), 1), 100);
+        $paginator = $query->paginate($perPage);
+
         return response()->json([
-            'data' => $query->get(),
+            'data' => $paginator->items(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
         ]);
     }
 
@@ -48,7 +71,7 @@ class AssetController extends Controller
         }
 
         $validated = $request->validate([
-            'asset_tag' => ['required', 'string', 'max:50', 'unique:assets,asset_tag'],
+            'asset_tag' => ['nullable', 'string', 'max:50', 'unique:assets,asset_tag'],
             'name' => ['required', 'string', 'max:255'],
             'category' => ['required', 'string', 'max:100'],
             'brand' => ['nullable', 'string', 'max:100'],
@@ -62,11 +85,18 @@ class AssetController extends Controller
             'notes' => ['nullable', 'string'],
         ]);
 
-        if (! empty($validated['assigned_to']) && empty($validated['status'])) {
-            $validated['status'] = 'assigned';
-        }
+        $asset = DB::transaction(function () use ($validated) {
+            // Auto-generate asset tag (AST-0004) if left blank!
+            if (empty($validated['asset_tag'])) {
+                $nextNum = (Asset::withTrashed()->lockForUpdate()->max('id') ?? 0) + 1;
+                $validated['asset_tag'] = sprintf('AST-%04d', $nextNum);
+            }
 
-        $asset = Asset::create($validated);
+            $validated = $this->syncStatusAndAssignment($validated);
+
+            return Asset::create($validated);
+        });
+
         $asset->load('assignedUser:id,name,email,department');
 
         return response()->json([
@@ -76,11 +106,20 @@ class AssetController extends Controller
     }
 
     // GET /api/assets/{asset}
-    public function show(Asset $asset): JsonResponse
+    public function show(Request $request, Asset $asset): JsonResponse
     {
+        $user = $request->user();
+
         $asset->load([
             'assignedUser:id,name,email,department',
-            'tickets:id,ticket_number,title,status,priority,asset_id,created_at',
+            'tickets' => function ($q) use ($user) {
+                // Security fix: employees only see their OWN tickets on an asset!
+                if ($user->role === 'employee') {
+                    $q->where('requester_id', $user->id);
+                }
+                $q->select('id', 'ticket_number', 'title', 'status', 'priority', 'asset_id', 'requester_id', 'created_at')
+                  ->latest();
+            },
         ]);
 
         return response()->json([
@@ -110,6 +149,8 @@ class AssetController extends Controller
             'notes' => ['nullable', 'string'],
         ]);
 
+        $validated = $this->syncStatusAndAssignment($validated, $asset);
+
         $asset->update($validated);
         $asset->load('assignedUser:id,name,email,department');
 
@@ -119,7 +160,7 @@ class AssetController extends Controller
         ]);
     }
 
-    // DELETE /api/assets/{asset}
+    // DELETE /api/assets/{asset} (Soft delete!)
     public function destroy(Request $request, Asset $asset): JsonResponse
     {
         if ($request->user()->role !== 'admin') {
@@ -129,7 +170,35 @@ class AssetController extends Controller
         $asset->delete();
 
         return response()->json([
-            'message' => 'Asset deleted successfully.',
+            'message' => 'Asset archived successfully.',
         ]);
+    }
+
+    /**
+     * Keep asset status and assigned_to consistent at all times.
+     */
+    private function syncStatusAndAssignment(array $data, ?Asset $existing = null): array
+    {
+        $status = $data['status'] ?? $existing?->status ?? 'available';
+        $hasAssigneeKey = array_key_exists('assigned_to', $data);
+        $assignedTo = $hasAssigneeKey ? $data['assigned_to'] : $existing?->assigned_to;
+
+        // If status explicitly set to available or retired, clear assignment
+        if (isset($data['status']) && in_array($data['status'], ['available', 'retired'], true)) {
+            $data['assigned_to'] = null;
+            return $data;
+        }
+
+        // If an employee is assigned and asset isn't in_repair/retired, mark as assigned
+        if (! empty($assignedTo) && ! in_array($status, ['in_repair', 'retired'], true)) {
+            $data['status'] = 'assigned';
+        }
+
+        // If unassigned while status was 'assigned', mark as available
+        if ($hasAssigneeKey && empty($assignedTo) && $status === 'assigned') {
+            $data['status'] = 'available';
+        }
+
+        return $data;
     }
 }

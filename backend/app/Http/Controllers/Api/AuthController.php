@@ -27,6 +27,7 @@ class AuthController extends Controller
             'password' => $validated['password'],
             'department' => $validated['department'] ?? null,
             'role' => 'employee',
+            'is_active' => true,
         ]);
 
         $token = $user->createToken('auth_token')->plainTextToken;
@@ -53,6 +54,14 @@ class AuthController extends Controller
                 'email' => ['The provided credentials are incorrect.'],
             ]);
         }
+
+        if (! $user->is_active) {
+            return response()->json([
+                'message' => 'Your account has been deactivated. Please contact an administrator.',
+            ], 403);
+        }
+
+        $user->forceFill(['last_login_at' => now()])->save();
 
         $token = $user->createToken('auth_token')->plainTextToken;
 

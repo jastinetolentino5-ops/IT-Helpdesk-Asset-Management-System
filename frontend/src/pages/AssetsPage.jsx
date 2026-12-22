@@ -61,10 +61,11 @@ export default function AssetsPage() {
     }
   }
 
-  // Load users once for the "Assigned To" dropdown
+  // Only IT staff need the users dropdown for assigning assets
   useEffect(() => {
+    if (!canManage) return
     api.get('/users').then((res) => setUsers(res.data.data))
-  }, [])
+  }, [canManage])
 
   // Re-fetch assets whenever search or status filter changes
   useEffect(() => {
