@@ -179,23 +179,30 @@ class AssetController extends Controller
      */
     private function syncStatusAndAssignment(array $data, ?Asset $existing = null): array
     {
-        $status = $data['status'] ?? $existing?->status ?? 'available';
-        $hasAssigneeKey = array_key_exists('assigned_to', $data);
-        $assignedTo = $hasAssigneeKey ? $data['assigned_to'] : $existing?->assigned_to;
+        $oldStatus = $existing?->status;
+        $oldAssigned = $existing?->assigned_to;
 
-        // If status explicitly set to available or retired, clear assignment
-        if (isset($data['status']) && in_array($data['status'], ['available', 'retired'], true)) {
+        $statusChanged = isset($data['status']) && $data['status'] !== $oldStatus;
+        $newStatus = $data['status'] ?? $oldStatus ?? 'available';
+
+        $hasAssigneeKey = array_key_exists('assigned_to', $data);
+        $newAssigned = $hasAssigneeKey ? $data['assigned_to'] : $oldAssigned;
+        $assigneeChanged = $hasAssigneeKey && $newAssigned != $oldAssigned;
+
+        // 1. If user explicitly CHANGED status to available or retired (without assigning someone), clear assignee
+        if ($statusChanged && in_array($newStatus, ['available', 'retired'], true) && ! $assigneeChanged) {
             $data['assigned_to'] = null;
             return $data;
         }
 
-        // If an employee is assigned and asset isn't in_repair/retired, mark as assigned
-        if (! empty($assignedTo) && ! in_array($status, ['in_repair', 'retired'], true)) {
+        // 2. If assigned to someone (and not in_repair/retired), automatically mark as 'assigned'
+        if (! empty($newAssigned) && ! in_array($newStatus, ['in_repair', 'retired'], true)) {
             $data['status'] = 'assigned';
+            return $data;
         }
 
-        // If unassigned while status was 'assigned', mark as available
-        if ($hasAssigneeKey && empty($assignedTo) && $status === 'assigned') {
+        // 3. If unassigned while status was 'assigned', automatically mark as 'available'
+        if (empty($newAssigned) && $newStatus === 'assigned') {
             $data['status'] = 'available';
         }
 

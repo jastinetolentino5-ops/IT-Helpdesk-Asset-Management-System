@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, Laptop, Ticket, Users, LogOut, ShieldCheck } from 'lucide-react'
+import { LayoutDashboard, UserCircle2, Laptop, Ticket, Users, LogOut, ShieldCheck } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 
 export default function Layout() {
@@ -12,6 +12,7 @@ export default function Layout() {
   }
 
   const navItems = [
+    { to: '/profile', label: 'My Profile', icon: UserCircle2 },
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/assets', label: 'IT Assets', icon: Laptop },
   { to: '/tickets', label: 'Helpdesk Tickets', icon: Ticket },
