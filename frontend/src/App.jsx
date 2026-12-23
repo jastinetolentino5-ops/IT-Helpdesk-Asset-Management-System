@@ -9,6 +9,8 @@ import AssetsPage from './pages/AssetsPage'
 import TicketsPage from './pages/TicketsPage'
 import TicketDetailPage from './pages/TicketDetailPage'
 import UsersPage from './pages/UsersPage'
+import NotificationsPage from './pages/NotificationsPage'
+import SlaSettingsPage from './pages/SlaSettingsPage'
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
@@ -52,6 +54,15 @@ export default function App() {
               element={
                 <AdminRoute>
                   <UsersPage />
+                </AdminRoute>
+              }
+            />
+            <Route path="/notifications" element={<NotificationsPage />} />
+            <Route
+              path="/sla"
+              element={
+                <AdminRoute>
+                  <SlaSettingsPage />
                 </AdminRoute>
               }
             />
